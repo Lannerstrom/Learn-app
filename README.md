@@ -2,6 +2,8 @@
 
 A phone app (PWA) for the `/course`, `/teach` and `/explain` skills. TimServer runs Claude and reads/writes the Obsidian vault; the phone shows lessons, quizzes and progress.
 
+First set up the vault and skills: see [OBSIDIAN.md](OBSIDIAN.md).
+
 ## Start it (one time)
 
 ```bash
