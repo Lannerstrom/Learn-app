@@ -90,15 +90,40 @@ export class Tracker {
     return this.#grade(this.#entry({ ...q, options: null }, now), !!correct, confidence, now);
   }
   // choice for multiple choice; self = 'right' | 'partly' | 'wrong' for a typed question (you mark yourself)
-  answerQuestion(id, { choice = null, confidence = null, self = null }, now = Date.now()) {
+  // variant: true when the review showed e.variant (a reworded copy) instead of the original
+  answerQuestion(id, { choice = null, confidence = null, self = null, variant = false }, now = Date.now()) {
     const e = this.data.questions?.find((x) => x.id === id);
     if (!e) return null;
     const typed = !e.options.length;
-    const ok = typed ? self !== 'wrong' : choice === e.correct;
+    const src = variant && e.variant && !typed ? e.variant : e;
+    const ok = typed ? self !== 'wrong' : choice === src.correct;
     const conf = typed ? (self === 'right' ? 'sure' : 'unsure') : confidence;
+    if (src !== e) delete e.variant; // used up: a fresh one gets made for the next review
     this.#grade(e, ok, conf, now);
     this.record(e.subject, e.topic, ok, conf, 'review', now);
-    return { correct: ok, correctIndex: e.correct, explanation: e.explanation, answer: e.answer };
+    return { correct: ok, correctIndex: src.correct, explanation: src.explanation, answer: e.answer };
+  }
+  // Store a reworded copy of a multiple-choice question; it is shown at its next review.
+  setVariant(id, v) {
+    const e = this.data.questions?.find((x) => x.id === id);
+    if (!e || e.noVariant || !e.options.length) return false;
+    e.variant = v;
+    this.save();
+    return true;
+  }
+  // "Bad question": drop the variant and never make another one for this question.
+  badVariant(id) {
+    const e = this.data.questions?.find((x) => x.id === id);
+    if (!e) return false;
+    delete e.variant;
+    e.noVariant = true;
+    this.save();
+    return true;
+  }
+  // Warm-up before a lesson: the worst due question from each of up to n different topics.
+  warmup(subject, n = 3, now = Date.now()) {
+    const seen = new Set();
+    return this.deck(subject, null, now, 1e9).filter((e) => !seen.has(key(e.subject, e.topic)) && seen.add(key(e.subject, e.topic))).slice(0, n);
   }
   #grade(e, ok, confidence, now) {
     e.history.push({ at: now, correct: ok, confidence });

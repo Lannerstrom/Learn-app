@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { query, tool, createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import * as webpush from 'web-push';
 import { Tracker, overview, findNotes, key } from './tracker.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -481,6 +482,69 @@ function sendFile(res, file) {
   res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' });
   fs.createReadStream(file).pipe(res);
 }
+// ---- reworded review questions: a cheap model rewrites a question for its next review, then a second call checks the answer ----
+const bgAsk = async (prompt) => {
+  let out = '';
+  for await (const m of query({ prompt, options: { systemPrompt: 'Reply with exactly what is asked, nothing else.', settingSources: [], tools: [], maxTurns: 1, model: BG_MODEL } }))
+    if (m.type === 'result') { out = m.result || ''; tracker.addClaude(m.total_cost_usd, m.usage); }
+  return out;
+};
+let variantQueue = Promise.resolve(); // one at a time, so a review session can't fire a burst of model calls
+const queueVariant = (id) => (variantQueue = variantQueue.then(() => makeVariant(id)).catch((e) => console.error('variant', id, e.message)));
+async function makeVariant(id) {
+  const e = tracker.data.questions?.find((x) => x.id === id);
+  if (!e || e.noVariant || !e.options.length || e.variant) return;
+  const raw = await bgAsk(`Rewrite this multiple-choice quiz question so it tests the SAME idea with different numbers, wording or example, so the learner can't just remember the old answer. Same number of options (${e.options.length}), exactly one correct. Use LaTeX ($...$) for math if the original does.
+Subject: ${e.subject} · Topic: ${e.topic}
+Question: ${e.question}
+Options: ${JSON.stringify(e.options)}
+Correct option index: ${e.correct}
+Reply with only JSON: {"question": "...", "options": ["..."], "correct": <index>, "explanation": "2-4 short sentences: why the answer is right"}`);
+  let v;
+  try { v = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)); } catch { return; }
+  if (typeof v.question !== 'string' || !Array.isArray(v.options) || v.options.length !== e.options.length || !v.options.every((o) => typeof o === 'string')
+    || !Number.isInteger(v.correct) || !v.options[v.correct]) return;
+  // shuffle in code so the right answer isn't always where the model put it
+  const order = v.options.map((_, i) => i).sort(() => Math.random() - 0.5);
+  const options = order.map((i) => v.options[i]), correct = order.indexOf(v.correct);
+  // independent check: solve the new question without seeing the answer; keep it only if both agree
+  const solved = await bgAsk(`Solve this quiz question. Reply with only the index (0-based) of the correct option.\n${v.question}\n${options.map((o, i) => `${i}: ${o}`).join('\n')}`);
+  if (parseInt(solved.match(/\d+/)?.[0], 10) !== correct) return;
+  tracker.setVariant(id, { question: v.question, options, correct, explanation: String(v.explanation || ''), at: Date.now() });
+}
+
+// ---- daily review reminder (web push) ----
+const VAPID_FILE = path.join(DATA, 'vapid.json'), PUSH_FILE = path.join(DATA, 'push.json');
+if (!fs.existsSync(VAPID_FILE)) fs.writeFileSync(VAPID_FILE, JSON.stringify(webpush.generateVAPIDKeys()), { mode: 0o600 });
+const vapid = JSON.parse(fs.readFileSync(VAPID_FILE, 'utf8'));
+webpush.setVapidDetails('mailto:learn-app@localhost', vapid.publicKey, vapid.privateKey);
+let pushSubs = fs.existsSync(PUSH_FILE) ? JSON.parse(fs.readFileSync(PUSH_FILE, 'utf8')) : []; // [{ sub, hour, minute, last }]
+const savePush = () => fs.writeFileSync(PUSH_FILE, JSON.stringify(pushSubs, null, 1), { mode: 0o600 });
+const localDay = (d = new Date()) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+function dueSummary() {
+  const due = subjects().map((s) => [s, tracker.deck(s, null, Date.now(), 1e9).length]).filter(([, n]) => n).sort((a, b) => b[1] - a[1]);
+  if (!due.length) return null;
+  const total = due.reduce((n, [, k]) => n + k, 0);
+  return { title: `🔁 ${total} review${total > 1 ? 's' : ''} due`, body: due.map(([s, n]) => `${s} ${n}`).join(' · '), url: `/#/review?s=${encodeURIComponent(due[0][0])}` };
+}
+async function sendPush(entry, msg) {
+  try { await webpush.sendNotification(entry.sub, JSON.stringify(msg)); return true; }
+  catch (e) {
+    if (e.statusCode === 404 || e.statusCode === 410) { pushSubs = pushSubs.filter((x) => x !== entry); savePush(); } // phone dropped the subscription
+    else console.error('push', e.statusCode || e.message);
+    return false;
+  }
+}
+setInterval(async () => {
+  const now = new Date(), mins = now.getHours() * 60 + now.getMinutes();
+  for (const e of [...pushSubs]) {
+    if (e.last === localDay(now) || mins < e.hour * 60 + e.minute) continue;
+    e.last = localDay(now); savePush(); // once a day, even if nothing is due
+    const msg = dueSummary();
+    if (msg) await sendPush(e, msg);
+  }
+}, 60000).unref();
+
 function send(res, code, body) {
   const json = typeof body !== 'string';
   res.writeHead(code, { 'content-type': json ? 'application/json' : 'text/plain; charset=utf-8' });
@@ -612,15 +676,43 @@ const server = http.createServer(async (req, res) => {
 
     // Review deck: saved quiz questions, graded by code (no Claude). The answer stays on the server until you've picked.
     if (p === '/api/review' && req.method === 'GET') {
-      const deck = tracker.deck(url.searchParams.get('subject') || '', url.searchParams.get('topic') || null);
-      return send(res, 200, { questions: deck.map(({ id, topic, question, options, hint, answer }) => ({ id, topic, question, options, hint, answer: options.length ? undefined : answer })) });
+      const subject = url.searchParams.get('subject') || '';
+      const deck = url.searchParams.get('warmup') ? tracker.warmup(subject) : tracker.deck(subject, url.searchParams.get('topic') || null);
+      return send(res, 200, { questions: deck.map(({ id, topic, question, options, hint, answer, variant: v }) => v
+        ? { id, topic, question: v.question, options: v.options, hint: null, variant: true } // the original's hint could give the new answer away
+        : { id, topic, question, options, hint, answer: options.length ? undefined : answer }) });
+    }
+    if (p === '/api/review/bad' && req.method === 'POST') {
+      const { id } = await readBody(req);
+      return tracker.badVariant(id) ? send(res, 200, { ok: true }) : send(res, 404, { error: 'no such question' });
+    }
+    if (p === '/api/push' && req.method === 'GET') return send(res, 200, { key: vapid.publicKey, subs: pushSubs.map(({ sub, hour, minute }) => ({ endpoint: sub.endpoint, hour, minute })) });
+    if (p === '/api/push' && req.method === 'POST') { // subscribe / change time; off: true unsubscribes
+      const { sub, hour, minute, off } = await readBody(req);
+      if (!sub?.endpoint || !/^https:\/\//.test(sub.endpoint)) return send(res, 400, { error: 'subscription required' });
+      pushSubs = pushSubs.filter((x) => x.sub.endpoint !== sub.endpoint);
+      if (!off) {
+        if (!Number.isInteger(hour) || hour < 0 || hour > 23 || !Number.isInteger(minute) || minute < 0 || minute > 59) return send(res, 400, { error: 'bad time' });
+        const now = new Date(); // already past today's time: start tomorrow
+        pushSubs.push({ sub, hour, minute, last: now.getHours() * 60 + now.getMinutes() >= hour * 60 + minute ? localDay(now) : null });
+      }
+      savePush();
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/push/test' && req.method === 'POST') {
+      const { endpoint } = await readBody(req);
+      const e = pushSubs.find((x) => x.sub.endpoint === endpoint);
+      if (!e) return send(res, 404, { error: 'not subscribed' });
+      const ok = await sendPush(e, dueSummary() || { title: '🔁 Test reminder', body: 'Nothing is due right now.', url: '/#/' });
+      return ok ? send(res, 200, { ok }) : send(res, 502, { error: 'push service refused it (see server log)' });
     }
     if (p === '/api/review' && req.method === 'POST') {
-      const { id, choice, confidence, self, hinted } = await readBody(req);
+      const { id, choice, confidence, self, hinted, variant } = await readBody(req);
       const mc = Number.isInteger(choice) && ['sure', 'unsure', 'guess'].includes(confidence), typed = ['right', 'partly', 'wrong'].includes(self);
       if (!mc && !typed) return send(res, 400, { error: 'choice + confidence, or self, required' });
-      const r = tracker.answerQuestion(id, { choice, confidence: hinted && confidence === 'sure' ? 'unsure' : confidence, self: hinted && self === 'right' ? 'partly' : self });
+      const r = tracker.answerQuestion(id, { choice, confidence: hinted && confidence === 'sure' ? 'unsure' : confidence, self: hinted && self === 'right' ? 'partly' : self, variant: !!variant });
       if (!r) return send(res, 404, { error: 'no such question' });
+      queueVariant(id);
       tracker.ping('review', tracker.data.questions.find((q) => q.id === id).subject);
       return send(res, 200, r);
     }

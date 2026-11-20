@@ -12,3 +12,17 @@ self.addEventListener('fetch', (e) => {
     }).catch(() => caches.match(e.request).then((r) => r || new Response('offline', { status: 503 })))
   );
 });
+
+// daily review reminder from the server
+self.addEventListener('push', (e) => {
+  const m = e.data?.json() || {};
+  e.waitUntil(self.registration.showNotification(m.title || 'Learn', { body: m.body || '', icon: '/icon-192.png', data: { url: m.url || '/' }, tag: 'review' }));
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const url = new URL(e.notification.data?.url || '/', self.location.origin).href;
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
+    const c = cs[0];
+    return c ? c.navigate(url).then((w) => (w || c).focus()) : self.clients.openWindow(url);
+  }));
+});

@@ -138,7 +138,10 @@ async function home() {
     const { chatId } = await api('/api/chat', { method: 'POST', body: { subject: name, text: `start a course on ${name}` } }).catch((e) => (alert(e.message), {}));
     if (chatId) location.hash = `#/chat/${chatId}`;
   };
-  $('#continue').onclick = () => (last ? openSkill(subject, last.skill) : start(`continue ${subject}`));
+  const go = () => (last ? openSkill(subject, last.skill) : start(`continue ${subject}`));
+  // warm-up: a few due reviews before the lesson, at most once every 2 hours
+  $('#continue').onclick = () => (sub.reviewDue && Date.now() - (+sessionStorage.getItem('warmed') || 0) > 2 * 3600000 ? (location.hash = '#/review?w=1') : go());
+  if (sessionStorage.getItem('autoContinue')) { sessionStorage.removeItem('autoContinue'); go(); }
   const withTopic = (fn) => () => {
     const t = $('#topicIn').value.trim();
     if (t) return fn(t);
@@ -540,15 +543,17 @@ async function note(params) {
 
 // ---------- review deck + topic stats: plain code, no Claude ----------
 const CONF = { sure: 'Sure', unsure: 'Unsure', guess: 'Guessing' };
-async function review(topic) {
+async function review(topic, warmup = false) {
   const subject = localStorage.getItem('subject') || '';
   view.innerHTML = '<p class="msg status">Loading…</p>';
   let qs;
-  try { ({ questions: qs } = await api(`/api/review?subject=${encodeURIComponent(subject)}${topic ? `&topic=${encodeURIComponent(topic)}` : ''}`)); }
+  const startLesson = () => { sessionStorage.setItem('warmed', Date.now()); sessionStorage.setItem('autoContinue', '1'); location.hash = '#/'; };
+  try { ({ questions: qs } = await api(`/api/review?subject=${encodeURIComponent(subject)}${warmup ? '&warmup=1' : topic ? `&topic=${encodeURIComponent(topic)}` : ''}`)); }
   catch (e) { view.innerHTML = `<p class="msg error">${esc(e.message)}</p>`; return; }
   let i = 0, right = 0;
   const show = () => {
-    const back = `<p class="meta"><a href="#/">← Home</a> · Review${topic ? ` · ${esc(topic)}` : ''} · ${Math.min(i + 1, qs.length)}/${qs.length}</p>`;
+    const back = `<p class="meta"><a href="#/">← Home</a> · ${warmup ? 'Warm-up' : 'Review'}${topic ? ` · ${esc(topic)}` : ''} · ${Math.min(i + 1, qs.length)}/${qs.length}${warmup ? ' · <a href="javascript:" id="skipWarm">Skip to lesson</a>' : ''}</p>`;
+    if (warmup && i >= qs.length) return startLesson();
     if (i >= qs.length) {
       view.innerHTML = back + `<div class="card"><b>${qs.length ? `Done: ${right}/${qs.length} right` : 'Nothing due right now 🎉'}</b>
         <p class="meta">Missed ones come back now, the rest are spaced out (1, 3, 7, 14, 30 days).</p>
@@ -558,6 +563,7 @@ async function review(topic) {
     }
     const q = qs[i];
     view.innerHTML = back;
+    $('#skipWarm')?.addEventListener('click', startLesson);
     let hinted = false;
     const next = () => { i++; show(); scrollTo(0, 0); };
     if (!q.options.length) { // typed question: work it out, reveal the answer, mark yourself
@@ -594,15 +600,16 @@ async function review(topic) {
     wireHint(el, () => (hinted = true));
     el.querySelector('[data-submit]').onclick = async () => {
       let r;
-      try { r = await api('/api/review', { method: 'POST', body: { id: q.id, choice, confidence: conf, hinted } }); } catch (e) { return alert(e.message); }
+      try { r = await api('/api/review', { method: 'POST', body: { id: q.id, choice, confidence: conf, hinted, variant: !!q.variant } }); } catch (e) { return alert(e.message); }
       el.classList.add('answered');
       if (r.correct) right++;
       const opts = el.querySelectorAll('.opt');
       opts[r.correctIndex]?.classList.add('right');
       if (!r.correct) opts[choice]?.classList.add('wrong');
       el.querySelector('.foot').replaceChildren(h(`<div class="verdict ${r.correct ? 'right' : 'wrong'} md"><b>${r.correct ? '✓ Correct' : '✗ Not quite'}</b>${renderMd(r.explanation)}</div>`),
-        h('<div class="row"><button class="btn" id="next">Next</button></div>'));
+        h(`<div class="row"><button class="btn" id="next">Next</button>${q.variant ? '<a class="meta" href="javascript:" id="bad" title="Wrong or confusing reworded question: go back to the original">⚑ bad question</a>' : ''}</div>`));
       $('#next').onclick = next;
+      $('#bad')?.addEventListener('click', async (ev) => { await api('/api/review/bad', { method: 'POST', body: { id: q.id } }).catch((e) => alert(e.message)); ev.target.replaceWith(h('<span class="meta">Flagged: you\'ll get the original question from now on</span>')); });
     };
   };
   show();
@@ -687,12 +694,45 @@ async function settings(msg = '') {
     <p class="meta">Overrides <code>theme.css</code>. Example: <code>:root { --accent: #e78a4e; --font-size: 18px; }</code></p>
     <textarea id="css" rows="10" spellcheck="false"></textarea>
     <div class="row" style="margin-top:8px"><button class="btn" id="saveCss">Save CSS</button></div>
+    <h2>Daily review reminder</h2>
+    <p class="meta">A notification once a day when reviews are due. Needs the installed app.</p>
+    <div class="row"><input type="time" id="remTime" value="18:00" style="width:auto"><button class="btn" id="remOn">Turn on</button>
+      <button class="btn secondary" id="remTest" hidden>Send test</button><button class="btn secondary" id="remOff" hidden>Turn off</button></div>
+    <p class="meta" id="remMsg"></p>
     <h2>Install</h2><p class="meta">In Chrome: ⋮ menu → <b>Install app</b> (or "Add to Home screen").</p>`;
+  reminderSettings();
   $('#saveTok').onclick = () => { token = $('#tok').value.trim(); localStorage.setItem('token', token); location.hash = '#/'; };
   if (token) api('/api/custom-css').then((r) => ($('#css').value = r.css)).catch(() => {});
   $('#saveCss').onclick = async () => {
     await api('/api/custom-css', { method: 'PUT', body: { css: $('#css').value } });
     $('link[href^="/custom.css"]').href = `/custom.css?t=${Date.now()}`;
+  };
+}
+
+async function reminderSettings() {
+  const msg = (t) => ($('#remMsg').textContent = t);
+  if (!token) return;
+  if (!('PushManager' in window) || !navigator.serviceWorker) return msg('This browser has no push notifications. Install the app first (see below).');
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  const { key, subs } = await api('/api/push');
+  const mine = sub && subs.find((x) => x.endpoint === sub.endpoint);
+  const show = (on) => { $('#remTest').hidden = $('#remOff').hidden = !on; $('#remOn').textContent = on ? 'Save time' : 'Turn on'; };
+  if (mine) { $('#remTime').value = `${String(mine.hour).padStart(2, '0')}:${String(mine.minute).padStart(2, '0')}`; show(true); msg(`On: every day at ${$('#remTime').value} if anything is due.`); }
+  $('#remOn').onclick = async () => {
+    try {
+      if ((await Notification.requestPermission()) !== 'granted') return msg('Notifications are blocked for this app in the phone settings.');
+      const k = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+      sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: k });
+      const [hour, minute] = $('#remTime').value.split(':').map(Number);
+      await api('/api/push', { method: 'POST', body: { sub: sub.toJSON(), hour, minute } });
+      show(true); msg(`On: every day at ${$('#remTime').value} if anything is due.`);
+    } catch (e) { msg(`Couldn't turn it on: ${e.message}`); }
+  };
+  $('#remTest').onclick = () => api('/api/push/test', { method: 'POST', body: { endpoint: sub.endpoint } }).then(() => msg('Sent: it should pop up in a few seconds.'), (e) => msg(e.message));
+  $('#remOff').onclick = async () => {
+    await api('/api/push', { method: 'POST', body: { sub: sub.toJSON(), off: true } }).catch(() => {});
+    await sub.unsubscribe(); sub = null; show(false); msg('Off.');
   };
 }
 
@@ -706,7 +746,11 @@ function route() {
   if ((m = hash.match(/^#\/chat\/([\w-]+)/))) return chat(m[1]);
   if ((m = hash.match(/^#\/note\?(.*)$/))) return note(m[1]);
   if (hash.startsWith('#/settings')) return settings();
-  if (hash.startsWith('#/review')) return review(new URLSearchParams(hash.split('?')[1]).get('t'));
+  if (hash.startsWith('#/review')) {
+    const q = new URLSearchParams(hash.split('?')[1]);
+    if (q.get('s')) localStorage.setItem('subject', q.get('s')); // from the reminder notification
+    return review(q.get('t'), !!q.get('w'));
+  }
   if (hash.startsWith('#/topic')) return topicView(new URLSearchParams(hash.split('?')[1]).get('t'));
   if (hash.startsWith('#/maps')) return maps();
   return home();

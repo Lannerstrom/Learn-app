@@ -92,3 +92,26 @@ test('typed questions: saved as flashcards, self-marking moves the box', () => {
   assert.equal(t.answerQuestion(e.id, { self: 'wrong' }, now).answer, q.answer);
   assert.equal(e.box, 0);
 });
+
+test('variants are graded by their own answer, used up once, and stop after "bad question"', () => {
+  const t = new Tracker(path.join(tmp(), 't.json'));
+  const now = Date.now();
+  t.saveQuestion({ subject: 'Math', topic: 'Logs', question: 'log2 8?', options: ['2', '3'], correct: 1 }, 0, 'sure', now - 2 * DAY);
+  const id = t.data.questions[0].id;
+  assert.ok(t.setVariant(id, { question: 'log2 4?', options: ['2', '3'], correct: 0, explanation: '' }));
+  const r = t.answerQuestion(id, { choice: 0, confidence: 'sure', variant: true });
+  assert.equal(r.correct, true);
+  assert.equal(r.correctIndex, 0);
+  assert.equal(t.data.questions[0].variant, undefined);
+  t.badVariant(id);
+  assert.equal(t.setVariant(id, { question: 'x', options: ['a', 'b'], correct: 0 }), false);
+});
+
+test('warmup picks one due question per topic', () => {
+  const t = new Tracker(path.join(tmp(), 't.json'));
+  const old = Date.now() - 2 * DAY;
+  for (const [topic, q] of [['A', 1], ['A', 2], ['B', 3], ['C', 4], ['D', 5]]) t.saveQuestion({ subject: 'Math', topic, question: `q${q}`, options: ['x', 'y'], correct: 0 }, 1, 'sure', old);
+  const w = t.warmup('Math');
+  assert.equal(w.length, 3);
+  assert.equal(new Set(w.map((e) => e.topic)).size, 3);
+});
