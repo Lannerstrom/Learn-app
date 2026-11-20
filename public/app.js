@@ -102,7 +102,8 @@ async function home() {
     </div>
     <h2>Study</h2>
     <div class="row"><button class="btn big" id="continue" style="flex:1">▶ Continue ${esc(last?.skill || subject)}</button>
-      <a class="btn secondary" title="Where am I in the course?" href="#/note?path=${encodeURIComponent(subject + '/Lessons/Progress.md')}">📍</a></div>
+      <a class="btn secondary" title="Where am I in the course?" href="#/note?path=${encodeURIComponent(subject + '/Lessons/Progress.md')}">📍</a>
+      <button class="btn secondary" id="newCourse" title="Start a new course">＋</button></div>
     ${sub.reviewDue ? `<a class="btn secondary review-btn" href="#/review">🔁 Review · ${sub.reviewDue} due <span class="meta">no Claude</span></a>` : ''}
     ${active.length ? `<h2>Active sessions · resume instantly</h2>${active.map((c) => `
       <a class="card chatlink" href="#/chat/${c.id}"><b>${esc(c.skill)}</b> <span class="chip">${esc(c.subject)}</span>
@@ -128,6 +129,13 @@ async function home() {
   const start = async (text) => {
     try { const { chatId } = await api('/api/chat', { method: 'POST', body: { subject, text } }); location.hash = `#/chat/${chatId}`; }
     catch (e) { alert(e.message); }
+  };
+  $('#newCourse').onclick = async () => {
+    const name = prompt('New course subject, e.g. Linear algebra')?.trim().replace(/[\\/]/g, '');
+    if (!name) return;
+    localStorage.setItem('subject', name); // selected once the course skill has made its vault folder
+    const { chatId } = await api('/api/chat', { method: 'POST', body: { subject: name, text: `start a course on ${name}` } }).catch((e) => (alert(e.message), {}));
+    if (chatId) location.hash = `#/chat/${chatId}`;
   };
   $('#continue').onclick = () => (last ? openSkill(subject, last.skill) : start(`continue ${subject}`));
   const withTopic = (fn) => () => {
