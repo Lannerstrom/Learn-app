@@ -54,7 +54,9 @@ export function renderMd(md) {
   const code = [], math = [];
   let s = callouts(md || '');
   s = s.replace(/```[\s\S]*?(```|$)|`[^`\n]+`/g, (m) => `\u0000C${code.push(m) - 1}\u0000`);
-  const tex = (t, display) => `MATHPH${math.push(katex.renderToString(t, { displayMode: display, throwOnError: false })) - 1}X`;
+  // throwOnError doesn't cover everything (e.g. \textbf inside \texttt throws on missing font metrics): show the source instead of breaking the chat
+  const safe = (t, display) => { try { return katex.renderToString(t, { displayMode: display, throwOnError: false }); } catch { return `<code>${esc(t)}</code>`; } };
+  const tex = (t, display) => `MATHPH${math.push(safe(t, display)) - 1}X`;
   s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_, t) => tex(t, true));
   s = s.replace(/(?<![\\$\w])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\w)/g, (_, t) => tex(t, false));
   s = s.replace(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]/g, (_, name, alias) => `[${alias || name}](#/note?name=${encodeURIComponent(name.trim())})`);
