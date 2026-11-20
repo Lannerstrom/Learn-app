@@ -301,10 +301,11 @@ function chat(chatId) {
         const ctx = $('#ctx');
         ctx.textContent = `${k}k ctx`;
         ctx.classList.toggle('heavy', ev.context > 50000);
-        ctx.title = ev.context > 50000 ? 'Large: every message re-sends this. Clear to save tokens.' : '';
+        ctx.classList.toggle('over', ev.context > 80000);
+        ctx.title = ev.context > 80000 ? 'Very large: Clear now, then continue.' : ev.context > 50000 ? 'Large: every message re-sends this. Clear at the end of this topic.' : '';
         break;
       }
-      case 'cleared': finish(); add(h(`<div class="divider">${ev.reason === 'idle' ? 'Closed after 1 hour idle: progress saved to your notes' : 'Cleared: Claude starts fresh, your progress is in the vault'}</div>`)); $('#ctx').textContent = 'New'; $('#ctx').classList.remove('heavy'); showEnd(true); break;
+      case 'cleared': finish(); add(h(`<div class="divider">${ev.reason === 'idle' ? 'Closed after 1 hour idle: progress saved to your notes' : 'Cleared: Claude starts fresh, your progress is in the vault'}</div>`)); $('#ctx').textContent = 'New'; $('#ctx').classList.remove('heavy', 'over'); showEnd(true); break;
       case 'error': finish(); add(h(`<div class="msg error">${esc(ev.text)}</div>`)); break;
       case 'done':
         finish(); setBusy(false); if (lessonOver) showEnd(false);

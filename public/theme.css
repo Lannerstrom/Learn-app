@@ -85,6 +85,7 @@ input:focus, textarea:focus { outline: none; border-color: var(--accent); }
 .composer .tools { justify-content: flex-end; margin-bottom: 6px; flex-wrap: wrap; }
 .composer .tools #ctx { margin-right: auto; }
 #ctx.heavy { color: var(--warn); font-weight: 600; }
+#ctx.over { color: var(--bad); }
 .composer .tools .btn { white-space: nowrap; }
 #usageBtn[data-level="ok"] { color: var(--good); }
 #usageBtn[data-level="mid"] { color: var(--warn); }
