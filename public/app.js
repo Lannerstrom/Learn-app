@@ -515,7 +515,7 @@ function chat(chatId) {
   };
 
   const clear = async (save) => {
-    try { await api('/api/clear', { method: 'POST', body: { chatId, save } }); } catch (e) { alert(e.message); }
+    try { if ((await api('/api/clear', { method: 'POST', body: { chatId, save } })).already) alert('Already cleared. Type a message or tap ▶ Continue to go on.'); } catch (e) { alert(e.message); }
   };
   $('#saveClear').onclick = () => clear(true);
   $('#stop').onclick = () => api('/api/stop', { method: 'POST', body: { chatId } });

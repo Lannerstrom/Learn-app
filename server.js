@@ -589,6 +589,8 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/chat' && req.method === 'POST') {
       const { chatId, subject, text: t, image } = await readBody(req);
       if (!t || typeof t !== 'string') return send(res, 400, { error: 'text required' });
+      // the SDK runs a message starting with "/" as its own command and sends no reply, which looks frozen
+      if (t.trimStart().startsWith('/')) return send(res, 400, { error: 'Commands like /clear don\'t work here. Use the Clear button, or write without the "/".' });
       const png = typeof image === 'string' ? image.match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/)?.[1] : null; // scratch paper drawing
       if (image && !png) return send(res, 400, { error: 'image must be a PNG data URL' });
       const chat = chats.get(chatId) || newChat(subject, t);
@@ -650,6 +652,7 @@ const server = http.createServer(async (req, res) => {
       const chat = chats.get(chatId);
       if (!chat) return send(res, 404, { error: 'no chat' });
       if (chat.busy) return send(res, 409, { error: 'Wait until Claude has finished answering' });
+      if (!chat.sessionId) return send(res, 200, { already: true });
       (async () => {
         if (chat.sessionId) await runTurn(chat, save ? SAVE_PROMPT : RECAP_PROMPT, BG_MODEL);
         chat.sessionId = undefined;
