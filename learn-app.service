@@ -1,0 +1,12 @@
+[Unit]
+Description=Learn app (Claude tutor PWA)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/learn-app
+ExecStart=/usr/bin/node server.js
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
