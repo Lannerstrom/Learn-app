@@ -516,7 +516,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (!authed(req, url)) return send(res, 401, { error: 'bad token' });
 
-    if (p === '/api/overview') return send(res, 200, { ...overview(tracker, VAULT, subjects()), chats: [...chats.values()].sort((a, b) => b.lastUsed - a.lastUsed).map(({ id, title, subject, skill, cached, lastUsed, busy }) => ({ id, title, subject, skill, cached, lastUsed, busy })) });
+    if (p === '/api/overview') {
+      const o = overview(tracker, VAULT, subjects());
+      for (const sub of o.subjects) sub.plan = fs.readdirSync(path.join(VAULT, sub.name)).find((f) => /plan\.md$/i.test(f)) || null;
+      return send(res, 200, { ...o, chats: [...chats.values()].sort((a, b) => b.lastUsed - a.lastUsed).map(({ id, title, subject, skill, cached, lastUsed, busy }) => ({ id, title, subject, skill, cached, lastUsed, busy })) });
+    }
 
     if (p === '/api/chat' && req.method === 'POST') {
       const { chatId, subject, text: t, image } = await readBody(req);

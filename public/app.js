@@ -103,6 +103,7 @@ async function home() {
     <h2>Study</h2>
     <div class="row"><button class="btn big" id="continue" style="flex:1">▶ Continue ${esc(last?.skill || subject)}</button>
       <a class="btn secondary" title="Where am I in the course?" href="#/note?path=${encodeURIComponent(subject + '/Lessons/Progress.md')}">📍</a>
+      ${sub.plan ? `<a class="btn secondary" title="Course plan" href="#/note?path=${encodeURIComponent(subject + '/' + sub.plan)}">📋</a>` : ''}
       <button class="btn secondary" id="newCourse" title="Start a new course">＋</button></div>
     ${sub.reviewDue ? `<a class="btn secondary review-btn" href="#/review">🔁 Review · ${sub.reviewDue} due <span class="meta">no Claude</span></a>` : ''}
     ${active.length ? `<h2>Active sessions · resume instantly</h2>${active.map((c) => `
